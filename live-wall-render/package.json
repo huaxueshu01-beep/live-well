@@ -1,0 +1,1 @@
+{"description":"多路直播观看空间（Render 独立网站版）","engines":{"node":">=18"},"main":"server.js","name":"live-wall-render","private":true,"scripts":{"start":"node server.js"},"version":"1.0.0"}
