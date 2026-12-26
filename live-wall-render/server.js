@@ -176,6 +176,7 @@ function huyaAntiCode(antiCode, streamName, ratio, presenterUid) {
   if (ratio != null) q.set('ratio', String(ratio));
   return q.toString();
 }
+const huyaCtx = new Map(); // streamName -> {roomId, antiCode, uid, at}
 async function resolveHuya(roomId) {
   const r = await req(`https://www.huya.com/${roomId}`, { headers: { Referer: 'https://www.huya.com/' } });
   if (r.status !== 200) throw new Error(`虎牙页面 ${r.status}`);
@@ -192,6 +193,7 @@ async function resolveHuya(roomId) {
     return { platform: 'huya', roomId: String(roomId), live: false, anchor, avatar: hyAvatar, title: hyTitle, popularity: hyPop, streams: [], pageUrl: `https://www.huya.com/${roomId}` };
   }
   const si = list[0];
+  huyaCtx.set(si.sStreamName, { roomId: String(roomId), antiCode: si.sHlsAntiCode || si.sFlvAntiCode, uid: si.lPresenterUid, at: Date.now() });
   const multi = (stream.vMultiStreamInfo || []).slice().sort((a, b) => (b.iBitRate || 0) - (a.iBitRate || 0));
   let ladder = (multi.length ? multi : [{ sDisplayName: '原画', iBitRate: 0 }]).filter((m) => !/HDR/i.test(m.sDisplayName || ''));
   const seenLabel = new Set();
@@ -370,6 +372,67 @@ async function resolveInput(raw) {
   throw new Error('不支持的链接');
 }
 
+/* ---------------- 音频同源代理 ----------------
+ * 只代理各平台直播 CDN 的最低档流给前端隐藏音频通道：
+ * 同源后 iOS 原生 HLS 可播、WebAudio GainNode 不被 CORS 毒化（跨域无 ACAO 时
+ * createMediaElementSource 输出静音）。约 0.5Mbps/路，HLS 重写分片地址递归代理。 */
+const PROXY_SUFFIXES = ['douyincdn.com', 'douyinliving.com', 'bytecdn.cn', 'bytedance.com', 'douyin.com', 'amemv.com', 'snssdk.com', 'huya.com', 'huyalive.com', 'bilivideo.com', 'bilibili.com', 'douyucdn.cn', 'douyu.com', 'kuaishou.com', 'gifshow.com', 'ksapisrv.com', 'yximgs.com'];
+const REFERER_BY_SUFFIX = [
+  ['douyin', 'https://live.douyin.com/'], ['bytecdn', 'https://live.douyin.com/'],
+  ['huya', 'https://www.huya.com/'], ['bilibili', 'https://live.bilibili.com/'],
+  ['bilivideo', 'https://live.bilibili.com/'], ['douyu', 'https://www.douyu.com/'],
+  ['kuaishou', 'https://live.kuaishou.com/'], ['gifshow', 'https://live.kuaishou.com/'],
+];
+function proxyAllowed(u) {
+  if (!/^https?:$/.test(u.protocol)) return false;
+  const h = u.hostname.toLowerCase();
+  if (h === 'localhost' || h.endsWith('.local') || /^\d+\.\d+\.\d+\.\d+$/.test(h)) return false;
+  return PROXY_SUFFIXES.some((s) => h === s || h.endsWith('.' + s));
+}
+async function handleProxy(target, res) {
+  let u;
+  try { u = new URL(target); } catch { res.writeHead(400); return res.end('bad url'); }
+  if (!proxyAllowed(u)) { res.writeHead(403); return res.end('host not allowed'); }
+  const ref = (REFERER_BY_SUFFIX.find(([k]) => u.hostname.includes(k)) || [])[1] || '';
+  if (u.hostname.includes('huya') && /\.m3u8(\?|$)/i.test(u.pathname + u.search)) {
+    const streamName = u.pathname.split('/').pop().replace(/\.m3u8$/i, '');
+    let ctx = huyaCtx.get(streamName);
+    if ((!ctx || Date.now() - ctx.at > 4 * 60 * 1000) && ctx && ctx.roomId) {
+      try { await resolveHuya(ctx.roomId); ctx = huyaCtx.get(streamName); } catch {}
+    }
+    if (ctx) {
+      const ratio = u.searchParams.get('ratio');
+      const fresh = `${u.origin}${u.pathname}?${huyaAntiCode(ctx.antiCode, streamName, ratio == null ? null : Number(ratio), ctx.uid)}`;
+      u = new URL(fresh);
+    }
+  }
+  let upstream;
+  try {
+    upstream = await fetch(u, { headers: { 'User-Agent': UA, ...(ref ? { Referer: ref } : {}) }, redirect: 'follow', signal: AbortSignal.timeout(15000) });
+  } catch { res.writeHead(502); return res.end('upstream timeout'); }
+  if (!upstream.ok || !upstream.body) { res.writeHead(upstream.status || 502); return res.end('upstream error'); }
+  const ct = upstream.headers.get('content-type') || '';
+  const isM3u8 = /\.m3u8(\?|$)/i.test(u.pathname + u.search) || /mpegurl/i.test(ct);
+  if (isM3u8) {
+    const text = await upstream.text();
+    const wrap = (uri) => '/api/proxy?u=' + encodeURIComponent(new URL(uri, upstream.url).href);
+    const out = text.split('\n').map((line) => {
+      const t = line.trim();
+      if (!t) return line;
+      if (t.startsWith('#')) return line.replace(/URI="([^"]+)"/g, (m, uri) => `URI="${wrap(uri)}"`);
+      return wrap(t);
+    }).join('\n');
+    res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-cache' });
+    return res.end(out);
+  }
+  res.writeHead(200, { 'Content-Type': ct || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+  const { Readable } = require('stream');
+  const body = Readable.fromWeb(upstream.body);
+  body.on('error', () => res.destroy());
+  res.on('close', () => body.destroy());
+  body.pipe(res);
+}
+
 /* ---------------- HTTP 服务 ---------------- */
 const PUBLIC = path.join(__dirname, 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
@@ -378,6 +441,7 @@ const server = http.createServer(async (reqRes, res) => {
   const json = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(obj)); };
   try {
     if (u.pathname === '/healthz') return json(200, { ok: true });
+    if (u.pathname === '/api/proxy') return handleProxy(u.searchParams.get('u') || '', res);
     if (u.pathname === '/api/resolve') {
       let input = u.searchParams.get('input') || '';
       if (reqRes.method === 'POST') {
