@@ -452,7 +452,7 @@ function startDrag(card,e){
   const move=ev=>{
     const dx=ev.clientX-sx,dy=ev.clientY-sy;
     if(!moved&&Math.hypot(dx,dy)<7)return;moved=true;
-    if(resizing){card.w=ow+dx;card.h=Math.max(80,(ow+dx)*9/16)}
+    if(resizing){card.w=Math.max(120,ow+dx);card.h=Math.max(80,oh+dy)}
     else{card.x=ox+dx;card.y=oy+dy}
     applyGeom(card);
   };
