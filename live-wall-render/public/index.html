@@ -238,7 +238,7 @@ const proxyUrl=u=>'/api/proxy?u='+encodeURIComponent(u);
 function audioStream(card){
   // 最低档优先 HLS（iOS 原生可播）；抖音纯音频档只有 FLV，排在 HLS 之后
   const low=card.streams[card.streams.length-1];
-  if(low&&low.hls)return{hls:proxyUrl(low.hls),flv:''};
+  if(low&&low.hls)return{hls:low.hls.replace(/^http:/,'https:'),flv:''};
   if(card.audioOnly)return{hls:'',flv:proxyUrl(card.audioOnly)};
   if(low&&low.flv)return{hls:'',flv:proxyUrl(low.flv)};
   return null;
