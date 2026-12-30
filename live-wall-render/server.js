@@ -393,6 +393,8 @@ async function handleProxy(target, res) {
   let u;
   try { u = new URL(target); } catch { res.writeHead(400); return res.end('bad url'); }
   if (!proxyAllowed(u)) { res.writeHead(403); return res.end('host not allowed'); }
+  // 平台流地址是 http 开头，Render 拉 http 被卡到超时；同地址换 https 秒通（2026-12-30 实测）
+  if (u.protocol === 'http:') u.protocol = 'https:';
   const ref = (REFERER_BY_SUFFIX.find(([k]) => u.hostname.includes(k)) || [])[1] || '';
   if (u.hostname.includes('huya') && /\.m3u8(\?|$)/i.test(u.pathname + u.search)) {
     const streamName = u.pathname.split('/').pop().replace(/\.m3u8$/i, '');
