@@ -383,7 +383,15 @@ const REFERER_BY_SUFFIX = [
   ['bilivideo', 'https://live.bilibili.com/'], ['douyu', 'https://www.douyu.com/'],
   ['kuaishou', 'https://live.kuaishou.com/'], ['gifshow', 'https://live.kuaishou.com/'],
 ];
-function proxyAllowed(u) {
+const PROXY_SECRET = crypto.randomBytes(16).toString('hex');
+const proxySig = (href) => crypto.createHmac('sha256', PROXY_SECRET).update(href).digest('hex').slice(0, 24);
+function proxyAllowed(u, sig) {
+  // 播放列表里跳转的 CDN 节点域名五花八门（livehwc4/100ycdn…），逐个加白名单追不上；
+  // 服务端重写出的地址带签名，签名对就放行（仍挡 localhost/私网 IP）
+  if (sig && sig === proxySig(u.href)) {
+    const h = u.hostname.toLowerCase();
+    return /^https?:$/.test(u.protocol) && h !== 'localhost' && !h.endsWith('.local') && !/^\d+\.\d+\.\d+\.\d+$/.test(h);
+  }
   if (!/^https?:$/.test(u.protocol)) return false;
   const h = u.hostname.toLowerCase();
   if (h === 'localhost' || h.endsWith('.local') || /^\d+\.\d+\.\d+\.\d+$/.test(h)) return false;
@@ -391,10 +399,10 @@ function proxyAllowed(u) {
   if (/(^|\.)livehwc\d*\.com$/.test(h)) return true;
   return PROXY_SUFFIXES.some((s) => h === s || h.endsWith('.' + s));
 }
-async function handleProxy(target, res) {
+async function handleProxy(target, res, sig) {
   let u;
   try { u = new URL(target); } catch { res.writeHead(400); return res.end('bad url'); }
-  if (!proxyAllowed(u)) { res.writeHead(403); return res.end('host not allowed'); }
+  if (!proxyAllowed(u, sig)) { res.writeHead(403); return res.end('host not allowed'); }
   // 平台流地址是 http 开头，Render 拉 http 被卡到超时；同地址换 https 秒通（2026-12-30 实测）
   if (u.protocol === 'http:') u.protocol = 'https:';
   const ref = (REFERER_BY_SUFFIX.find(([k]) => u.hostname.includes(k)) || [])[1] || '';
@@ -419,7 +427,7 @@ async function handleProxy(target, res) {
   const isM3u8 = /\.m3u8(\?|$)/i.test(u.pathname + u.search) || /mpegurl/i.test(ct);
   if (isM3u8) {
     const text = await upstream.text();
-    const wrap = (uri) => '/api/proxy?u=' + encodeURIComponent(new URL(uri, upstream.url).href);
+    const wrap = (uri) => { const href = new URL(uri, upstream.url).href; return '/api/proxy?u=' + encodeURIComponent(href) + '&s=' + proxySig(href); };
     const out = text.split('\n').map((line) => {
       const t = line.trim();
       if (!t) return line;
@@ -445,7 +453,7 @@ const server = http.createServer(async (reqRes, res) => {
   const json = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(obj)); };
   try {
     if (u.pathname === '/healthz') return json(200, { ok: true });
-    if (u.pathname === '/api/proxy') return handleProxy(u.searchParams.get('u') || '', res);
+    if (u.pathname === '/api/proxy') return handleProxy(u.searchParams.get('u') || '', res, u.searchParams.get('s') || '');
     if (u.pathname === '/api/resolve') {
       let input = u.searchParams.get('input') || '';
       if (reqRes.method === 'POST') {
