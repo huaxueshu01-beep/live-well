@@ -258,7 +258,7 @@ function startAudio(card){
   }
   card.video.muted=true;
   attachStream(card.audioEl,s,{audio:true,preferHls:true});
-  routeGain(card);applyVolume(card);
+  applyVolume(card);
   card.audioStartedAt=Date.now();card.lastAT=0;card.aStallSince=0;
   const p=card.audioEl.play();
   if(p&&p.catch)p.catch(()=>{card.audioPending=true;scheduleAudioRetry(card)});
@@ -289,7 +289,7 @@ document.addEventListener('pointerdown',()=>{
   if(actx&&actx.state==='suspended')actx.resume().catch(()=>{});
   cards.forEach(c=>{
     if(!c.muted&&!c.pipDirect&&bgCard!==c&&c.audioEl&&c.audioEl.paused&&c.live){
-      ensureCtx();routeGain(c);applyVolume(c);
+      applyVolume(c);
       const p=c.audioEl.play();if(p&&p.catch)p.catch(()=>{});
     }
   });
