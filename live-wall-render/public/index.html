@@ -247,7 +247,6 @@ function startAudio(card){
   if(card.muted)return;
   const s=audioStream(card);
   if(!s){scheduleAudioRetry(card);return}
-  stopAudioEl(card);
   if(!card.audioEl){
     card.audioEl=document.createElement('audio');
     card.audioEl.playsInline=true;card.audioEl.preload='auto';
@@ -259,8 +258,11 @@ function startAudio(card){
   attachStream(card.audioEl,s,{audio:true,preferHls:true});
   applyVolume(card);
   card.audioStartedAt=Date.now();card.lastAT=0;card.aStallSince=0;
-  const p=card.audioEl.play();
-  if(p&&p.catch)p.catch(e=>{toast('音频被拦 '+(e&&e.name));card.audioPending=true;scheduleAudioRetry(card)});
+  const el=card.audioEl,gen=(card.audioGen=(card.audioGen||0)+1);
+  const tryPlay=()=>{if(card.muted||card.audioGen!==gen||!el.paused)return;
+    const p=el.play();if(p&&p.catch)p.catch(e=>{if(e&&e.name==='AbortError')return;toast('音频被拦 '+(e&&e.name));card.audioPending=true;scheduleAudioRetry(card)})};
+  el.addEventListener('canplay',tryPlay,{once:true});
+  tryPlay();
 }
 function scheduleAudioRetry(card){
   // 只重试该路音频通道（退避），绝不取消 video 静音毒化全墙
@@ -287,8 +289,7 @@ function stopAudio(card){
 document.addEventListener('pointerdown',()=>{
   if(actx&&actx.state==='suspended')actx.resume().catch(()=>{});
   cards.forEach(c=>{
-    if(!c.muted&&!c.pipDirect&&bgCard!==c&&c.audioEl&&c.audioEl.paused&&c.live){
-      applyVolume(c);
+    if(!c.muted&&c.audioEl&&c.audioEl.paused&&c.live&&c.audioEl.readyState>=3){
       const p=c.audioEl.play();if(p&&p.catch)p.catch(()=>{});
     }
   });
