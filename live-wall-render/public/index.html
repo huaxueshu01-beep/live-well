@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>多路直播观看空间</title>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/mpegts.js@1.8.2/dist/mpegts.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mpegts.js@1.7.3/dist/mpegts.min.js"></script>
 <style>
 :root{--bg:#090d1d;--panel:#151b36;--text:#f2f4ff;--muted:#9aa3c7;--pink:#ff4d7e;--line:rgba(255,255,255,.16);--chip:#1a2145}
 body.light{--bg:#f4f5fa;--panel:#ffffff;--text:#141830;--muted:#6b7194;--line:rgba(20,24,48,.16);--chip:#e9ebf5}
@@ -188,7 +188,6 @@ function applyVolume(card){
   // 避免双重衰减）；未接上才用 element.volume 兜底。
   if(card.gain&&actx){card.gain.gain.setTargetAtTime(g,actx.currentTime,0.03);if(card.audioEl)card.audioEl.volume=1}
   else if(card.audioEl)card.audioEl.volume=g;
-  if(card.segAudio)card.segAudio.applyGain();
   if(card.pipDirect)card.video.volume=g;
   if(bgCard===card&&bgEl)bgEl.volume=g;
 }
@@ -227,155 +226,12 @@ function effQualityIdx(card){
   if(audible>=3)idx+=1;
   return Math.min(idx,n-1);
 }
-/* ---------- 分片解码混音（Safari 等效机制，自研实现） ----------
- * 画面静音用 mpegts.js MSE 播 FLV；拦截 MSE 音频 init/media segment，
- * 把 AAC 采样拼 ADTS 后 decodeAudioData 解码，按画面时钟调度 PCM，
- * 逐路 GainNode 混音。绕开 Safari 下 audio 元素/GainNode 静音问题。 */
-function mp4Boxes(buf,start,end){
-  const v=new DataView(buf.buffer,buf.byteOffset,buf.byteLength),out=[];let at=start;
-  while(at+8<=end){let size=v.getUint32(at),head=8;const type=String.fromCharCode(buf[at+4],buf[at+5],buf[at+6],buf[at+7]);
-    if(size===1){size=Number(v.getBigUint64(at+8));head=16}else if(size===0)size=end-at;
-    if(size<head||at+size>end)break;
-    out.push({type,start:at,body:at+head,end:at+size});at+=size}
-  return out;
-}
-function findBox(buf,boxes,type){return boxes.find(b=>b.type===type)}
-function parseAsc(buf,init){
-  // init: ftyp+moov，找 mp4a/esds 里的 AudioSpecificConfig
-  const top=mp4Boxes(buf,0,buf.length),moov=findBox(buf,top,'moov');if(!moov)return null;
-  const stack=[moov];let mp4a=null,mdhd=null;
-  while(stack.length){const b=stack.pop();const kids=mp4Boxes(buf,b.body,b.end);
-    for(const k of kids){if(k.type==='mp4a')mp4a=k;else if(k.type==='mdhd')mdhd=k;
-      else if(k.type==='stsd'){for(const e of mp4Boxes(buf,k.body+8,k.end))if(e.type==='mp4a')mp4a=e}
-      else if(['trak','mdia','minf','stbl'].includes(k.type))stack.push(k)}}
-  if(!mp4a)return null;
-  const v=new DataView(buf.buffer,buf.byteOffset,buf.byteLength);
-  const channels=v.getUint16(mp4a.body+16),sampleRate=v.getUint32(mp4a.body+24)>>>16;
-  let timescale=sampleRate||1000;
-  if(mdhd){const ver=buf[mdhd.body];timescale=v.getUint32(mdhd.body+(ver===1?20:12))||timescale}
-  // esds 在 mp4a 条目 28 字节头之后
-  const kids=mp4Boxes(buf,mp4a.body+28,mp4a.end),esds=findBox(buf,kids,'esds');
-  let profile=2,srIndex=4,chan=channels||2;
-  if(esds){
-    // 在 esds 内找 DecoderSpecificInfo(0x05) 描述符
-    for(let i=esds.body+4;i+3<esds.end;i++){
-      if(buf[i]===0x05){let j=i+1,len=0;for(let n=0;n<4;n++){const b=buf[j++];len=len*128+(b&127);if(!(b&128))break}
-        if(len>=2&&j+1<esds.end){const bits=(buf[j]<<8)|buf[j+1];profile=bits>>11;srIndex=(bits>>7)&15;chan=(bits>>3)&15}
-        break}
-    }
-  }
-  return{profile,srIndex,channels:chan||channels||2,sampleRate,timescale};
-}
-function adtsHeader(cfg,payloadLen){
-  const len=7+payloadLen,h=new Uint8Array(7);
-  h[0]=0xff;h[1]=0xf1;
-  h[2]=(((cfg.profile-1)&3)<<6)|((cfg.srIndex&15)<<2)|((cfg.channels>>2)&1);
-  h[3]=((cfg.channels&3)<<6)|((len>>11)&3);
-  h[4]=(len>>3)&255;h[5]=((len&7)<<5)|0x1f;h[6]=0xfc;
-  return h;
-}
-function extractSamples(buf,seg){
-  // media segment: moof+mdat，返回 [{data,pts(sec),dur(sec)}]，需 cfg.timescale
-  const top=mp4Boxes(buf,0,buf.length),moof=findBox(buf,top,'moof'),mdat=findBox(buf,top,'mdat');
-  if(!moof||!mdat)return[];
-  const v=new DataView(buf.buffer,buf.byteOffset,buf.byteLength);
-  const traf=findBox(buf,mp4Boxes(buf,moof.body,moof.end),'traf');if(!traf)return[];
-  const boxes=mp4Boxes(buf,traf.body,traf.end);
-  const tfhd=findBox(buf,boxes,'tfhd'),tfdt=findBox(buf,boxes,'tfdt');
-  let defDur=0,defSize=0;
-  if(tfhd){const flags=v.getUint32(tfhd.body)&0xffffff;let c=tfhd.body+8;
-    if(flags&1)c+=8;if(flags&2)c+=4;
-    if(flags&8){defDur=v.getUint32(c);c+=4}if(flags&16){defSize=v.getUint32(c);c+=4}}
-  let baseTime=null;
-  if(tfdt){const ver=buf[tfdt.body];baseTime=ver===1?Number(v.getBigUint64(tfdt.body+4)):v.getUint32(tfdt.body+4)}
-  const out=[];let dataAt=mdat.body,time=baseTime;
-  for(const trun of boxes.filter(b=>b.type==='trun')){
-    const flags=v.getUint32(trun.body)&0xffffff,count=v.getUint32(trun.body+4);let c=trun.body+8;
-    if(flags&1){dataAt=moof.start+v.getInt32(c);c+=4}
-    if(flags&4)c+=4;
-    for(let i=0;i<count;i++){
-      let dur=defDur,size=defSize,cto=0;
-      if(flags&256){dur=v.getUint32(c);c+=4}
-      if(flags&512){size=v.getUint32(c);c+=4}
-      if(flags&1024)c+=4;
-      if(flags&2048){cto=v.getInt32(c);c+=4}
-      if(size>0&&dataAt+size<=mdat.end)out.push({data:buf.slice(dataAt,dataAt+size),time:time==null?null:(time+cto),dur});
-      dataAt+=size;if(time!=null)time+=dur;
-    }
-  }
-  return out;
-}
-class SegAudio{
-  constructor(card){this.card=card;this.cfg=null;this.enabled=false;this.pending=[];this.pendingDur=0;
-    this.sources=new Set();this.anchorCtx=null;this.anchorPts=null;this.nextAt=0;this.decoding=false;this.gain=null}
-  attach(player){
-    const ctl=player&&player._player_engine&&player._player_engine._mse_controller;
-    if(!ctl||!ctl.appendInitSegment||!ctl.appendMediaSegment)return false;
-    const oi=ctl.appendInitSegment,om=ctl.appendMediaSegment,self=this;
-    ctl.appendInitSegment=function(seg,...a){try{if(seg&&seg.type==='audio')self.onInit(seg)}catch(e){}return oi.call(this,seg,...a)};
-    ctl.appendMediaSegment=function(seg,...a){try{if(seg&&seg.type==='audio')self.onMedia(seg)}catch(e){}return om.call(this,seg,...a)};
-    this.restore=()=>{ctl.appendInitSegment=oi;ctl.appendMediaSegment=om};
-    return true;
-  }
-  onInit(seg){const buf=new Uint8Array(seg.data);const cfg=parseAsc(buf,seg);if(cfg)this.cfg=cfg}
-  onMedia(seg){
-    if(!this.enabled||!this.cfg)return;
-    const buf=new Uint8Array(seg.data),samples=extractSamples(buf,seg);
-    for(const s of samples){
-      const pts=s.time!=null?s.time/this.cfg.timescale:null;
-      this.pending.push({data:s.data,pts});this.pendingDur+=(s.dur||1024)/this.cfg.timescale;
-    }
-    if(this.pendingDur>=0.4)this.flush();
-  }
-  setEnabled(on){
-    this.enabled=on;
-    if(on){ensureCtx();this.anchorCtx=null;this.anchorPts=null;this.nextAt=0;
-      if(actx&&!this.gain){this.gain=actx.createGain();this.gain.connect(masterGain)}
-      this.applyGain();
-    }else{this.pending=[];this.pendingDur=0;this.stopSources()}
-  }
-  applyGain(){if(this.gain&&actx)this.gain.gain.setTargetAtTime(this.card.muted?0:volToGain(this.card.volume),actx.currentTime,0.03)}
-  stopSources(){this.sources.forEach(s=>{try{s.stop()}catch(e){}});this.sources.clear();this.anchorCtx=null}
-  async flush(){
-    if(this.decoding||!this.pending.length||!actx)return;
-    const batch=this.pending,firstPts=batch.find(s=>s.pts!=null)?.pts;
-    this.pending=[];this.pendingDur=0;this.decoding=true;
-    try{
-      let total=0;batch.forEach(s=>total+=7+s.data.length);
-      const file=new Uint8Array(total);let at=0;
-      for(const s of batch){file.set(adtsHeader(this.cfg,s.data.length),at);at+=7;file.set(s.data,at);at+=s.data.length}
-      const audio=await actx.decodeAudioData(file.buffer.slice(0));
-      if(!this.enabled)return;
-      const now=actx.currentTime;let when;
-      if(this.anchorCtx==null||firstPts==null){when=Math.max(now+0.08,this.nextAt||0);
-        this.anchorCtx=when;this.anchorPts=firstPts}
-      else{when=this.anchorCtx+(firstPts-this.anchorPts);
-        if(when<now-0.25||when>now+2){when=now+0.08;this.anchorCtx=when;this.anchorPts=firstPts}}
-      const src=actx.createBufferSource();src.buffer=audio;src.connect(this.gain);
-      src.onended=()=>this.sources.delete(src);this.sources.add(src);
-      src.start(when);this.nextAt=when+audio.duration;
-    }catch(e){/* 解码失败丢弃该批，下一批继续 */}
-    finally{this.decoding=false;if(this.enabled&&this.pendingDur>=0.4)this.flush()}
-  }
-  dispose(){this.setEnabled(false);if(this.restore)this.restore();if(this.gain){try{this.gain.disconnect()}catch(e){}this.gain=null}}
-}
 function playVideo(card){
   const s=card.streams[effQualityIdx(card)];if(!s)return;
   card.curLabel=s.label;
-  if(card.segAudio){card.segAudio.dispose();card.segAudio=null}
-  if(s.flv&&window.mpegts&&mpegts.isSupported()){
-    // FLV 优先：画面静音 MSE 播放 + 分片解码出声（走代理避跨域）
-    destroyPlayer(card.video._player);card.video._player=null;card.video.removeAttribute('src');
-    const p=mpegts.createPlayer({type:'flv',isLive:true,url:proxyUrl(s.flv),cors:true},
-      {enableStashBuffer:true,stashInitialSize:256,liveBufferLatencyChasing:true,liveBufferLatencyMaxLatency:4,liveBufferLatencyMinRemain:0.8,autoCleanupSourceBuffer:true});
-    p.attachMediaElement(card.video);card.video._player=p;
-    const sa=new SegAudio(card);
-    if(sa.attach(p))card.segAudio=sa;
-    p.load();
-  }else attachStream(card.video,s,{});
+  attachStream(card.video,s,{});
   card.video.muted=true;
   card.video.play().catch(()=>{});
-  if(card.segAudio&&!card.muted)card.segAudio.setEnabled(true);
   renderQbar(card);
 }
 const proxyUrl=u=>'/api/proxy?u='+encodeURIComponent(u);
@@ -390,7 +246,6 @@ function audioStream(card){
 function startAudio(card){
   if(card.muted)return;
   ensureCtx();
-  if(card.segAudio){card.segAudio.setEnabled(true);card.video.muted=true;return}
   const s=audioStream(card);
   if(!s){scheduleAudioRetry(card);return}
   stopAudioEl(card);
@@ -424,7 +279,6 @@ function stopAudioEl(card){
   if(card.audioEl){destroyPlayer(card.audioEl._player);card.audioEl._player=null;try{card.audioEl.pause()}catch{}card.audioEl.removeAttribute('src')}
 }
 function stopAudio(card){
-  if(card.segAudio)card.segAudio.setEnabled(false);
   clearTimeout(card.audioRetryTimer);card.audioRetryTimer=null;card.audioRetry=0;card.audioPending=false;
   stopAudioEl(card);
   if(card.audioEl){card.audioEl.remove();card.audioEl=null;card.gain=null;card.srcNode=null}
