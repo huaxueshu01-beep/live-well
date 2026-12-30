@@ -387,6 +387,8 @@ function proxyAllowed(u) {
   if (!/^https?:$/.test(u.protocol)) return false;
   const h = u.hostname.toLowerCase();
   if (h === 'localhost' || h.endsWith('.local') || /^\d+\.\d+\.\d+\.\d+$/.test(h)) return false;
+  // 抖音主播放列表会跳到华为云 CDN 节点（*.livehwc4.com 等），不在名单会被 403 挡掉音频
+  if (/(^|\.)livehwc\d*\.com$/.test(h)) return true;
   return PROXY_SUFFIXES.some((s) => h === s || h.endsWith('.' + s));
 }
 async function handleProxy(target, res) {
