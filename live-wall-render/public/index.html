@@ -22,7 +22,7 @@ svg{display:block}
 #addBtn svg{width:30px;height:30px}
 #addBtn .plus{position:absolute;right:-3px;bottom:-3px;width:20px;height:20px;border-radius:50%;background:var(--pink);color:#fff;font-size:15px;line-height:20px;text-align:center;border:2px solid var(--bg)}
 .tgroup{display:flex;gap:12px}
-#wall{position:absolute;inset:76px 0 118px 0;overflow:hidden}
+#wall{position:absolute;inset:76px 0 64px 0;overflow:hidden}
 #empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:15px}
 .card{position:absolute;border-radius:24px;overflow:hidden;background:#000;border:2px solid rgba(255,255,255,.08);box-shadow:0 12px 34px rgba(0,0,0,.45);touch-action:none;user-select:none}
 .card.sel{border-color:var(--pink)}
@@ -94,11 +94,6 @@ input[type=range]{accent-color:var(--pink);width:130px}
 <div id="wall"><div id="empty">点中间头像添加直播</div></div>
 <div id="bottom">
   <div id="chips"></div>
-  <div id="bbtns">
-    <button class="bbtn" id="audioBtn"></button>
-    <button class="bbtn" id="bgBtn"></button>
-    <button class="bbtn" id="pipBtn"></button>
-  </div>
 </div>
 
 <div class="panel" id="addPanel">
@@ -106,13 +101,6 @@ input[type=range]{accent-color:var(--pink);width:130px}
   <input type="text" id="addInput" placeholder="粘贴链接或房间号">
   <button class="primary" id="addGo">添加</button>
   <div id="recents"></div>
-</div>
-<div class="panel" id="audioPanel">
-  <h3>调音</h3>
-  <div class="row"><span>声音</span><div class="seg" id="modeSeg">
-    <button data-mode="mix">多路混音</button><button data-mode="single">单路声音</button>
-  </div></div>
-  <div id="volRows"></div>
 </div>
 <div class="panel" id="layoutPanel">
   <h3>画面调整</h3>
@@ -154,7 +142,7 @@ const I={
   play:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M6 4l14 8-14 8z"/></svg>',
 };
 const store={get(k,d){try{const v=localStorage.getItem('lw_'+k);return v==null?d:JSON.parse(v)}catch{return d}},set(k,v){try{localStorage.setItem('lw_'+k,JSON.stringify(v))}catch{}}};
-let theme=store.get('theme','dark'), smooth=store.get('smooth',false), audioMode=store.get('audioMode','mix');
+let theme=store.get('theme','dark'), smooth=store.get('smooth',false), audioMode='mix';
 let cleanAll=store.get('cleanAll',false), bgListen=false, bgCard=null;
 let layoutMode=store.get('layoutMode','free');
 let cards=[];
@@ -322,8 +310,6 @@ function cardEl(card){
     <div class="cbtns">
       <button class="cbtn mute" title="静音"></button>
       <button class="cbtn refresh" title="刷新">${I.refresh}</button>
-      <button class="cbtn pip" title="画中画">${I.pip}</button>
-      <button class="cbtn fs" title="全屏">${I.fs}</button>
       <button class="cbtn orig" title="原站">${I.ext}</button>
       <button class="cbtn eye" title="干净画面">${I.eye}</button>
       <button class="cbtn close" title="关闭">${I.close}</button>
@@ -337,8 +323,6 @@ function cardEl(card){
   el.querySelector('.refresh').onclick=e=>{e.stopPropagation();reconnect(card,true)};
   el.querySelector('.mute').onclick=e=>{e.stopPropagation();toggleMute(card)};
   el.querySelector('.eye').onclick=e=>{e.stopPropagation();card.clean=!card.clean;applyClean(card);saveWall()};
-  el.querySelector('.fs').onclick=e=>{e.stopPropagation();if(card.video.requestFullscreen)card.video.requestFullscreen();else if(card.video.webkitEnterFullscreen)card.video.webkitEnterFullscreen()};
-  el.querySelector('.pip').onclick=e=>{e.stopPropagation();enterPip(card)};
   el.querySelector('.orig').onclick=e=>{e.stopPropagation();if(card.pageUrl)window.open(card.pageUrl,'_blank')};
   el.addEventListener('pointerdown',e=>startDrag(card,e));
   return el;
@@ -431,13 +415,13 @@ function toggleMute(card){
     cards.forEach(c=>{if(c!==card&&!c.muted)setMuted(c,true)});
   }
   setMuted(card,!card.muted);
-  renderChips();renderVolRows();saveWall();refreshQualities();
+  renderChips();saveWall();refreshQualities();
 }
 function onlyHear(card){
   ensureCtx();
   cards.forEach(c=>{if(c!==card&&!c.muted)setMuted(c,true)});
   if(card.muted)setMuted(card,false);else{renderMeta(card)}
-  renderChips();renderVolRows();saveWall();refreshQualities();
+  renderChips();saveWall();refreshQualities();
 }
 function refreshQualities(){
   cards.forEach(c=>{if(c.live&&c.streams.length&&!c.manualQuality&&c.curLabel&&c.streams[effQualityIdx(c)].label!==c.curLabel)playVideo(c)});
@@ -583,9 +567,8 @@ document.addEventListener('leavepictureinpicture',e=>{
 });
 /* ---------- 面板与顶栏 ---------- */
 function togglePanel(id){
-  ['addPanel','audioPanel','layoutPanel'].forEach(p=>$('#'+p).classList.toggle('show',p===id&&!$('#'+p).classList.contains('show')));
+  ['addPanel','layoutPanel'].forEach(p=>$('#'+p).classList.toggle('show',p===id&&!$('#'+p).classList.contains('show')));
   if(id==='addPanel')renderRecents();
-  if(id==='audioPanel')renderVolRows();
 }
 function renderRecents(){
   const box=$('#recents');box.innerHTML=recents.length?'<h3 style="margin-top:16px">最近观看</h3>':'';
@@ -636,11 +619,7 @@ $('#avatarFile').onchange=e=>{
     store.set('avatar',c.toDataURL('image/jpeg',0.85));applyAvatar();toast('头像已更换');
   };img.src=URL.createObjectURL(f);
 };
-$('#audioBtn').innerHTML=I.vol+'<span>调音</span>';
-$('#pipBtn').innerHTML=I.pip+'<span>画中画</span>';
-renderBgBtn();
 $('#addBtn').onclick=()=>togglePanel('addPanel');
-$('#audioBtn').onclick=()=>togglePanel('audioPanel');
 $('#layoutBtn').onclick=()=>togglePanel('layoutPanel');
 $('#themeBtn').onclick=()=>{theme=theme==='light'?'dark':'light';store.set('theme',theme);applyTheme()};
 document.querySelectorAll('#themeSeg button').forEach(b=>b.onclick=()=>{theme=b.dataset.v;store.set('theme',theme);applyTheme()});
@@ -652,11 +631,6 @@ $('#cleanBtn').onclick=()=>{
 };
 $('#addGo').onclick=()=>{const v=$('#addInput').value.trim();if(!v)return;$('#addInput').value='';togglePanel('');addCard(v)};
 $('#addInput').addEventListener('keydown',e=>{if(e.key==='Enter')$('#addGo').click()});
-document.querySelectorAll('#modeSeg button').forEach(b=>b.onclick=()=>{
-  audioMode=b.dataset.mode;store.set('audioMode',audioMode);
-  if(audioMode==='single'){let kept=false;cards.forEach(c=>{if(!c.muted){if(kept)setMuted(c,true);kept=true}});renderChips()}
-  renderVolRows();saveWall();
-});
 function renderSmooth(){document.querySelectorAll('#smoothSeg button').forEach(b=>b.classList.toggle('on',(b.dataset.v==='1')===smooth))}
 document.querySelectorAll('#smoothSeg button').forEach(b=>b.onclick=()=>{smooth=b.dataset.v==='1';store.set('smooth',smooth);renderSmooth();refreshQualities()});
 function applyLayout(){
@@ -691,8 +665,6 @@ $('#closeAllBtn').onclick=()=>{
   clearTimeout(closeTimer);closeArmed=false;btn.classList.remove('armed');btn.innerHTML=I.power;
   [...cards].forEach(removeCard);toast('已关闭全部');
 };
-$('#bgBtn').onclick=()=>setBgListen(!bgListen);
-$('#pipBtn').onclick=()=>{const c=selected();if(c)enterPip(c);else toast('先添加直播')};
 document.addEventListener('pointerdown',e=>{
   if(!e.target.closest('.panel')&&!e.target.closest('#topbar')&&!e.target.closest('#bottom'))togglePanel('');
 });
