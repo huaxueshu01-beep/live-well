@@ -245,23 +245,22 @@ function audioStream(card){
 }
 function startAudio(card){
   if(card.muted)return;
-  ensureCtx();
   const s=audioStream(card);
   if(!s){scheduleAudioRetry(card);return}
   stopAudioEl(card);
   if(!card.audioEl){
     card.audioEl=document.createElement('audio');
     card.audioEl.playsInline=true;card.audioEl.preload='auto';
-    card.audioEl.style.display='none';document.body.appendChild(card.audioEl);
-    card.audioEl.addEventListener('error',()=>{if(!card.muted)scheduleAudioRetry(card)});
-    card.audioEl.addEventListener('playing',()=>{card.audioRetry=0;card.audioPending=false});
+    card.audioEl.style.cssText='position:fixed;width:1px;height:1px;opacity:0;pointer-events:none';document.body.appendChild(card.audioEl);
+    card.audioEl.addEventListener('error',()=>{toast('音频出错 '+(card.audioEl.error?card.audioEl.error.code:''));if(!card.muted)scheduleAudioRetry(card)});
+    card.audioEl.addEventListener('playing',()=>{toast('音频播放中');card.audioRetry=0;card.audioPending=false});
   }
   card.video.muted=true;
   attachStream(card.audioEl,s,{audio:true,preferHls:true});
   applyVolume(card);
   card.audioStartedAt=Date.now();card.lastAT=0;card.aStallSince=0;
   const p=card.audioEl.play();
-  if(p&&p.catch)p.catch(()=>{card.audioPending=true;scheduleAudioRetry(card)});
+  if(p&&p.catch)p.catch(e=>{toast('音频被拦 '+(e&&e.name));card.audioPending=true;scheduleAudioRetry(card)});
 }
 function scheduleAudioRetry(card){
   // 只重试该路音频通道（退避），绝不取消 video 静音毒化全墙
