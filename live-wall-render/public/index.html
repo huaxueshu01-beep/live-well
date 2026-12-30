@@ -230,7 +230,7 @@ function playVideo(card){
   const s=card.streams[effQualityIdx(card)];if(!s)return;
   card.curLabel=s.label;
   attachStream(card.video,s,{});
-  card.video.muted=!card.pipDirect;
+  card.video.muted=card.muted;
   card.video.play().catch(()=>{});
   renderQbar(card);
 }
@@ -244,24 +244,12 @@ function audioStream(card){
   return null;
 }
 function startAudio(card){
-  if(card.muted||card.pipDirect||bgCard===card)return;
-  ensureCtx();
-  const s=audioStream(card);
-  if(!s){scheduleAudioRetry(card);return}
+  if(card.muted)return;
+  // 声音直接由画面出：取消 video 静音（iPad 上独立音频通道起不来，画面直出声最稳）
   stopAudioEl(card);
-  if(!card.audioEl){
-    card.audioEl=document.createElement('audio');
-    card.audioEl.playsInline=true;card.audioEl.preload='auto';
-    card.audioEl.style.display='none';document.body.appendChild(card.audioEl);
-    card.audioEl.addEventListener('error',()=>{if(!card.muted&&!card.pipDirect)scheduleAudioRetry(card)});
-    card.audioEl.addEventListener('playing',()=>{card.audioRetry=0;card.audioPending=false});
-  }
-  card.video.muted=true; // 铁律：混音时画面永远静音
-  attachStream(card.audioEl,s,{audio:true,preferHls:true});
-  routeGain(card);applyVolume(card);
-  card.audioStartedAt=Date.now();card.lastAT=0;card.aStallSince=0;
-  const p=card.audioEl.play();
-  if(p&&p.catch)p.catch(()=>{card.audioPending=true;scheduleAudioRetry(card)});
+  card.video.muted=false;
+  card.video.volume=volToGain(card.volume);
+  const p=card.video.play();if(p&&p.catch)p.catch(()=>{});
 }
 function scheduleAudioRetry(card){
   // 只重试该路音频通道（退避），绝不取消 video 静音毒化全墙
@@ -282,7 +270,7 @@ function stopAudio(card){
   clearTimeout(card.audioRetryTimer);card.audioRetryTimer=null;card.audioRetry=0;card.audioPending=false;
   stopAudioEl(card);
   if(card.audioEl){card.audioEl.remove();card.audioEl=null;card.gain=null;card.srcNode=null}
-  if(!card.pipDirect)card.video.muted=true;
+  card.video.muted=true;
 }
 /* 任意一次点按都是用户手势：恢复 AudioContext + 待播音频通道 */
 document.addEventListener('pointerdown',()=>{
@@ -504,14 +492,8 @@ setInterval(()=>{
     if(card.resolvedAt&&now-card.resolvedAt>210000&&!card.refreshing){
       refreshStreams(card).then(()=>{if(!card.muted&&!card.pipDirect&&bgCard!==card&&cards.includes(card))startAudio(card)});
     }
-    // 音频通道单独看门狗：停滞只重启该通道（退避），不动 video 静音
-    if(!card.muted&&card.audioEl&&!card.pipDirect&&bgCard!==card&&card.audioStartedAt&&now-card.audioStartedAt>15000&&!card.audioRetryTimer){
-      const a=card.audioEl;
-      if(a.paused||Math.abs(a.currentTime-(card.lastAT||0))<0.01){
-        if(!card.aStallSince)card.aStallSince=now;
-        else if(now-card.aStallSince>8000){card.aStallSince=0;scheduleAudioRetry(card)}
-      }else{card.lastAT=a.currentTime;card.aStallSince=0}
-    }
+    if(!card.muted&&card.video.muted)card.video.muted=false;
+    if(!card.muted&&card.video.paused&&card.live){const p=card.video.play();if(p&&p.catch)p.catch(()=>{})}
   });
 },2000);
 /* ---------- 后台听 / 画中画 ----------
